@@ -14,7 +14,7 @@ GEM
       securerandom (>= 0.3)
       tzinfo (~> 2.0, >= 2.0.5)
       uri (>= 0.13.1)
-    addressable (2.9.2)
+    addressable (2.10.0)
       public_suffix (>= 2.0.2, < 8.0)
     aws-eventstream (1.4.0)
     aws-partitions (1.1252.0)
@@ -77,11 +77,11 @@ GEM
       method_source (~> 1.0)
       reline (>= 0.6.0)
     public_suffix (7.0.5)
-    puma (8.0.2)
+    puma (8.2.0)
       nio4r (~> 2.0)
     racc (1.8.1)
-    rack (3.2.8)
-    rack-protection (4.2.1)
+    rack (3.2.9)
+    rack-protection (4.2.2)
       base64 (>= 0.1.0)
       logger (>= 1.6.0)
       rack (>= 3.0.0, < 4)
@@ -120,11 +120,11 @@ GEM
       simplecov_json_formatter (~> 0.1)
     simplecov-html (0.13.1)
     simplecov_json_formatter (0.1.4)
-    sinatra (4.2.1)
+    sinatra (4.2.2)
       logger (>= 1.6.0)
       mustermann (~> 3.0)
       rack (>= 3.0.0, < 4)
-      rack-protection (= 4.2.1)
+      rack-protection (= 4.2.2)
       rack-session (>= 2.0.0, < 3)
       tilt (~> 2.0)
     test-unit (3.7.7)
@@ -143,13 +143,17 @@ PLATFORMS
   ruby
 
 DEPENDENCIES
-  activesupport
+  activesupport (>= 8.1.4.1)
+  addressable (>= 2.10.0)
   aws-sdk-s3 (>= 1.208.0)
   bundler-audit
   dotenv
   hashie
+  nokogiri (>= 1.19.5)
   pry
-  puma
+  puma (>= 8.1.2)
+  rack (>= 3.2.9)
+  rack-protection (>= 4.2.2)
   rack-test (>= 2.0.0)
   rackup
   rake
