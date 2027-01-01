@@ -119,6 +119,7 @@ class RelyingParty < Sinatra::Base
         prompt:,
       }.compact
     )
+    remember_saml_request_id
     redirect to(request_url)
   end
 
@@ -132,6 +133,7 @@ class RelyingParty < Sinatra::Base
       prompt:,
       'RelayState' => params[:id],
     )
+    remember_saml_request_id
     login_url   = settings.idp_sso_target_url
     erb :login_post, locals: { login_url:, post_params: }
   end
@@ -167,12 +169,23 @@ class RelyingParty < Sinatra::Base
   end
 
   post '/consume/?' do
-    response = OneLogin::RubySaml::Response.new(
-      params.fetch('SAMLResponse'), settings: saml_settings
+    request_id = request.cookies[SAML_REQUEST_ID_COOKIE]
+    response.delete_cookie(SAML_REQUEST_ID_COOKIE, path: '/consume')
+
+    if request_id.nil?
+      puts 'SAML Fail :( no sign-in request was started from this browser'
+      session[:error_type] = 'Authentication failure'
+      session[:errors] = ['The SAML response does not match a sign-in request started from this browser.']
+
+      redirect to('/')
+    end
+
+    saml_response = OneLogin::RubySaml::Response.new(
+      params.fetch('SAMLResponse'), settings: saml_settings, matches_request_id: request_id
     )
 
-    if response.is_valid? # ruby-saml uses is_valid? for some and validate for others inconsistently
-      user_uuid = response.name_id.gsub(/^_/, '')
+    if saml_response.is_valid? # ruby-saml uses is_valid? for some and validate for others inconsistently
+      user_uuid = saml_response.name_id.gsub(/^_/, '')
       puts "Got SAMLResponse from NAMEID: #{user_uuid}"
 
       if session.delete(:step_up_enabled)
@@ -181,9 +194,9 @@ class RelyingParty < Sinatra::Base
         redirect to("/login_get/?aal=#{aal}&ial=2")
       else
         session[:userid] = user_uuid
-        session[:email] = response.attributes['email']
-        session[:authn_instant] = response.authn_instant
-        session[:attributes] = response.attributes.to_h.to_json
+        session[:email] = saml_response.attributes['email']
+        session[:authn_instant] = saml_response.authn_instant
+        session[:attributes] = saml_response.attributes.to_h.to_json
 
         puts 'SAML Success!'
         redirect to('/success')
@@ -191,7 +204,7 @@ class RelyingParty < Sinatra::Base
     else
       puts 'SAML Fail :('
       session[:error_type] = 'Authentication failure'
-      session[:errors] = response.errors || ['Something unknown went wrong.']
+      session[:errors] = saml_response.errors || ['Something unknown went wrong.']
 
       redirect to('/')
     end
@@ -205,6 +218,21 @@ class RelyingParty < Sinatra::Base
   end
 
   private
+
+  SAML_REQUEST_ID_COOKIE = 'saml_request_id'
+
+  # The IdP returns the user to /consume with a cross-site POST, so the cookie
+  # must be SameSite=None (which browsers only accept with Secure) to be sent.
+  def remember_saml_request_id
+    response.set_cookie(
+      SAML_REQUEST_ID_COOKIE,
+      value: saml_auth_request.request_id,
+      path: '/consume',
+      httponly: true,
+      secure: request.ssl?,
+      same_site: request.ssl? ? :none : :lax,
+    )
+  end
 
   def get_param(key, acceptable_values)
     value = params[key]

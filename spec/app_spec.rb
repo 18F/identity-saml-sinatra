@@ -387,6 +387,7 @@ RSpec.describe RelyingParty do
       allow(OneLogin::RubySaml::Response).to receive(:new).and_return(response)
       allow(response).to receive(:is_valid?).and_return(valid_response)
       allow(response).to receive(:authn_instant).and_return(authn_instant)
+      set_cookie 'saml_request_id=_SOME_REQUEST_ID'
     end
 
     context 'when the response is valid' do
@@ -413,6 +414,110 @@ RSpec.describe RelyingParty do
         expect(last_response).to be_ok
         expect(last_response.body).to include('Authentication failure')
       end
+    end
+  end
+
+  describe 'consume with a signed SAML response' do
+    let(:idp_key) { OpenSSL::PKey::RSA.new(2048) }
+    let(:idp_cert) do
+      cert = OpenSSL::X509::Certificate.new
+      cert.version = 2
+      cert.serial = 1
+      cert.subject = cert.issuer = OpenSSL::X509::Name.parse('/CN=test-idp')
+      cert.public_key = idp_key.public_key
+      cert.not_before = Time.now - 60
+      cert.not_after = Time.now + 3600
+      cert.sign(idp_key, OpenSSL::Digest.new('SHA256'))
+      cert
+    end
+
+    before do
+      ENV['idp_cert_fingerprint'] = OpenSSL::Digest::SHA1.hexdigest(idp_cert.to_der).scan(/../).join(':')
+    end
+
+    after do
+      ENV.delete('idp_cert_fingerprint')
+    end
+
+    def signed_saml_response(in_response_to:)
+      now = Time.now.utc
+      acs_url = ENV['assertion_consumer_service_url']
+      xml = <<~XML
+        <samlp:Response xmlns:samlp="urn:oasis:names:tc:SAML:2.0:protocol" xmlns:saml="urn:oasis:names:tc:SAML:2.0:assertion" ID="_#{SecureRandom.uuid}" Version="2.0" IssueInstant="#{now.iso8601}" Destination="#{acs_url}" InResponseTo="#{in_response_to}">
+          <saml:Issuer>http://idp.example.com/api/saml</saml:Issuer>
+          <samlp:Status><samlp:StatusCode Value="urn:oasis:names:tc:SAML:2.0:status:Success"/></samlp:Status>
+          <saml:Assertion ID="_#{SecureRandom.uuid}" IssueInstant="#{now.iso8601}" Version="2.0">
+            <saml:Issuer>http://idp.example.com/api/saml</saml:Issuer>
+            <saml:Subject>
+              <saml:NameID Format="urn:oasis:names:tc:SAML:2.0:nameid-format:persistent">SOME_UUID</saml:NameID>
+              <saml:SubjectConfirmation Method="urn:oasis:names:tc:SAML:2.0:cm:bearer">
+                <saml:SubjectConfirmationData InResponseTo="#{in_response_to}" NotOnOrAfter="#{(now + 300).iso8601}" Recipient="#{acs_url}"/>
+              </saml:SubjectConfirmation>
+            </saml:Subject>
+            <saml:Conditions NotBefore="#{(now - 5).iso8601}" NotOnOrAfter="#{(now + 300).iso8601}">
+              <saml:AudienceRestriction><saml:Audience>#{ENV['issuer']}</saml:Audience></saml:AudienceRestriction>
+            </saml:Conditions>
+            <saml:AuthnStatement AuthnInstant="#{now.iso8601}" SessionIndex="_#{SecureRandom.uuid}">
+              <saml:AuthnContext><saml:AuthnContextClassRef>http://idmanagement.gov/ns/assurance/ial/1</saml:AuthnContextClassRef></saml:AuthnContext>
+            </saml:AuthnStatement>
+            <saml:AttributeStatement>
+              <saml:Attribute Name="email"><saml:AttributeValue>subscriber@example.com</saml:AttributeValue></saml:Attribute>
+            </saml:AttributeStatement>
+          </saml:Assertion>
+        </samlp:Response>
+      XML
+      document = XMLSecurity::Document.new(xml.gsub(/>\s+</, '><'))
+      document.sign_document(idp_key, idp_cert, XMLSecurity::Document::RSA_SHA256, XMLSecurity::Document::SHA256)
+      Base64.strict_encode64(document.to_s)
+    end
+
+    def start_login
+      get '/login_get'
+      saml_request = URI.decode_www_form(URI(last_response.location).query).to_h.fetch('SAMLRequest')
+      xml = Zlib::Inflate.new(-Zlib::MAX_WBITS).inflate(Base64.decode64(saml_request))
+      REXML::Document.new(xml).root.attributes['ID']
+    end
+
+    it 'signs the user in when the response answers the request this browser started' do
+      request_id = start_login
+
+      post '/consume', SAMLResponse: signed_saml_response(in_response_to: request_id)
+      follow_redirect!
+
+      expect(last_request.session[:userid]).to eq('SOME_UUID')
+      expect(last_request.session[:email]).to eq('subscriber@example.com')
+    end
+
+    it 'rejects a response for a different request' do
+      start_login
+
+      post '/consume', SAMLResponse: signed_saml_response(in_response_to: '_SOME_OTHER_REQUEST_ID')
+      follow_redirect!
+
+      expect(last_request.session[:userid]).to be_nil
+      expect(last_response.body).to include('Authentication failure')
+      expect(last_response.body).to include('InResponseTo')
+    end
+
+    it 'rejects a response when this browser did not start a sign-in' do
+      post '/consume', SAMLResponse: signed_saml_response(in_response_to: '_SOME_REQUEST_ID')
+      follow_redirect!
+
+      expect(last_request.session[:userid]).to be_nil
+      expect(last_response.body).to include('Authentication failure')
+    end
+
+    it 'does not accept the same response twice' do
+      request_id = start_login
+      saml_response = signed_saml_response(in_response_to: request_id)
+      post '/consume', SAMLResponse: saml_response
+      rack_mock_session.cookie_jar.delete('sinatra_sp')
+
+      post '/consume', SAMLResponse: saml_response
+      follow_redirect!
+
+      expect(last_request.session[:userid]).to be_nil
+      expect(last_response.body).to include('Authentication failure')
     end
   end
 
